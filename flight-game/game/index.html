@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sky Ring Courier — a golden-hour flight game</title>
+<style>
+  :root{
+    --ink:#f4f7fb; --dim:rgba(226,236,248,.72); --accent:#ffb35c; --mint:#3ef2c0;
+    --glass:linear-gradient(150deg, rgba(16,30,48,.58), rgba(10,20,36,.42));
+    --edge:rgba(255,255,255,.22);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:#16283f;
+    font-family:"Avenir Next","Segoe UI",system-ui,-apple-system,sans-serif;color:var(--ink)}
+  #game{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
+  #vignette{position:fixed;inset:0;pointer-events:none;
+    background:radial-gradient(ellipse at 50% 42%, transparent 55%, rgba(8,14,28,.38) 100%)}
+  .glass{background:var(--glass);border:1px solid var(--edge);border-radius:16px;
+    backdrop-filter:blur(14px) saturate(1.25);-webkit-backdrop-filter:blur(14px) saturate(1.25);
+    box-shadow:0 14px 38px rgba(4,10,22,.35), inset 0 1px 0 rgba(255,255,255,.18)}
+  /* ---------- HUD ---------- */
+  #hud{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity .6s}
+  #hud.on{opacity:1}
+  .panel{position:absolute;padding:14px 18px;min-width:196px}
+  #panel-left{left:22px;top:22px}
+  #panel-right{right:22px;top:22px;text-align:right}
+  .label{font-size:10.5px;letter-spacing:.24em;color:var(--dim);font-weight:600}
+  .big{font-size:40px;font-weight:700;line-height:1.05;font-variant-numeric:tabular-nums;
+    text-shadow:0 2px 14px rgba(0,0,0,.35)}
+  .big small{font-size:17px;font-weight:600;color:var(--dim);margin-left:3px}
+  .row{display:flex;gap:22px;margin-top:6px;font-variant-numeric:tabular-nums}
+  #panel-right .row{justify-content:flex-end}
+  .row b{font-size:19px;font-weight:650}
+  .row span{display:block;font-size:9.5px;letter-spacing:.2em;color:var(--dim);font-weight:600}
+  .bar{height:5px;border-radius:3px;background:rgba(255,255,255,.16);margin-top:11px;overflow:hidden}
+  .bar i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,#ff8a4c,var(--accent));
+    transition:width .12s linear}
+  #fuelbar i{background:linear-gradient(90deg,#2ec4a6,var(--mint))}
+  #tape{position:absolute;left:50%;top:22px;transform:translateX(-50%);width:340px;height:50px;
+    overflow:hidden;padding:0}
+  #tape-inner{position:absolute;top:0;height:100%;white-space:nowrap;will-change:transform}
+  #tape-inner span{position:absolute;top:4px;transform:translateX(-50%);font-size:13px;font-weight:650;line-height:1.15;
+    color:var(--dim);font-variant-numeric:tabular-nums}
+  #tape-inner span.card{color:#fff;font-size:15px}
+  #tape-inner i{position:absolute;bottom:5px;width:1px;height:9px;background:rgba(255,255,255,.5)}
+  #tape::after{content:"";position:absolute;left:50%;top:0;transform:translateX(-50%);
+    border:7px solid transparent;border-top:9px solid var(--accent)}
+  #ring-guide{position:absolute;left:50%;top:86px;transform:translateX(-50%);text-align:center}
+  #ring-arrow{display:inline-block;font-size:26px;color:var(--mint);text-shadow:0 0 16px rgba(62,242,192,.8);
+    transition:transform .1s linear}
+  #ring-dist{font-size:14px;font-weight:650;letter-spacing:.14em;text-shadow:0 1px 8px rgba(0,0,0,.5)}
+  #toast{position:absolute;left:50%;top:24%;transform:translate(-50%,-50%) scale(.92);padding:16px 34px;
+    font-size:34px;font-weight:750;letter-spacing:.04em;opacity:0;transition:all .28s cubic-bezier(.2,1.6,.4,1)}
+  #toast.show{opacity:1;transform:translate(-50%,-50%) scale(1)}
+  #toast small{color:var(--mint);font-size:24px;margin-left:10px}
+  #horizon{position:absolute;left:22px;bottom:22px;width:118px;height:118px;border-radius:50%;padding:0;overflow:hidden}
+  #horizon canvas{width:100%;height:100%;display:block}
+  #warn{position:absolute;left:50%;bottom:96px;transform:translateX(-50%);padding:9px 22px;border-radius:999px;
+    font-weight:750;letter-spacing:.22em;font-size:14px;color:#ffd9d2;background:rgba(120,22,16,.55);
+    border:1px solid rgba(255,150,130,.55);backdrop-filter:blur(10px);opacity:0;transition:opacity .2s}
+  #warn.on{opacity:1;animation:pulse .8s infinite alternate}
+  @keyframes pulse{from{filter:brightness(.85)}to{filter:brightness(1.25)}}
+  #keys{position:absolute;right:22px;bottom:22px;padding:10px 16px;font-size:12px;color:var(--dim);
+    letter-spacing:.06em;line-height:1.7;text-align:right}
+  #keys b{color:var(--ink);font-weight:650}
+  /* ---------- Title / end ---------- */
+  .screen{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    text-align:center;pointer-events:none;transition:opacity .7s;padding:24px}
+  .screen.off{opacity:0}
+  .kicker{font-size:12px;letter-spacing:.42em;font-weight:650;color:#ffe2bd;text-shadow:0 1px 10px rgba(0,0,0,.45)}
+  h1{font-family:Georgia,"Times New Roman",serif;font-weight:500;font-size:min(92px,11vw);line-height:1.02;
+    margin:14px 0 6px;color:#fff;text-shadow:0 4px 34px rgba(10,20,40,.55);letter-spacing:.01em}
+  h1 em{font-style:italic;color:#ffd9a3}
+  .sub{font-size:min(19px,4.4vw);color:rgba(240,246,255,.92);max-width:620px;line-height:1.55;
+    text-shadow:0 1px 12px rgba(0,0,0,.5);margin:8px 0 26px}
+  .card{pointer-events:auto;padding:22px 30px;display:flex;flex-direction:column;align-items:center;gap:16px}
+  .controls{display:flex;gap:26px;flex-wrap:wrap;justify-content:center;font-size:13px;color:var(--dim)}
+  .controls b{color:#fff;font-weight:650}
+  button{pointer-events:auto;font:inherit;font-size:17px;font-weight:700;letter-spacing:.08em;color:#2a1602;
+    background:linear-gradient(180deg,#ffc37a,#ff9a3d);border:0;border-radius:999px;padding:15px 46px;cursor:pointer;
+    box-shadow:0 12px 30px rgba(255,140,50,.42), inset 0 1px 0 rgba(255,255,255,.65);transition:transform .15s,filter .15s}
+  button:hover{transform:translateY(-2px);filter:brightness(1.06)}
+  button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+  #end-stats{display:flex;gap:38px}
+  #end-stats div b{display:block;font-size:38px;font-variant-numeric:tabular-nums}
+  #end-stats div span{font-size:10.5px;letter-spacing:.24em;color:var(--dim);font-weight:600}
+  #status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  @media (max-width:760px){ .panel{min-width:150px;padding:10px 13px} .big{font-size:29px}
+    #tape{width:220px} #keys{display:none} #horizon{width:88px;height:88px} }
+</style>
+</head>
+<body>
+<canvas id="game" aria-label="Sky Ring Courier: fly through glowing rings over a golden-hour island, then land on the runway. Arrow keys or mouse steer, W and S throttle."></canvas>
+<div id="vignette"></div>
+
+<div id="hud" aria-hidden="true">
+  <div class="panel glass" id="panel-left">
+    <div class="label">ALTITUDE</div>
+    <div class="big"><span id="alt">0</span><small>ft</small></div>
+    <div class="row">
+      <div><span>SPEED</span><b id="spd">0 kt</b></div>
+      <div><span>HEADING</span><b id="hdg">000°</b></div>
+      <div><span>VERT</span><b id="vs">0</b></div>
+    </div>
+    <div class="bar" id="thrbar"><i style="width:72%"></i></div>
+    <div class="bar" id="fuelbar"><i style="width:100%"></i></div>
+  </div>
+  <div class="panel glass" id="panel-right">
+    <div class="label">SCORE</div>
+    <div class="big" id="score">0</div>
+    <div class="row">
+      <div><span>RINGS</span><b id="rings">0/12</b></div>
+      <div><span>TIME</span><b id="time">0:00</b></div>
+      <div><span>BEST</span><b id="best">0</b></div>
+    </div>
+  </div>
+  <div id="tape" class="glass"><div id="tape-inner"></div></div>
+  <div id="ring-guide"><span id="ring-arrow">▲</span><div id="ring-dist">RING 1 · 0 m</div></div>
+  <div id="toast" class="glass"></div>
+  <div id="horizon" class="glass"><canvas id="horizon-cv" width="236" height="236"></canvas></div>
+  <div id="warn">STALL</div>
+  <div id="keys" class="glass"><b>←→↑↓</b> / mouse steer · <b>W S</b> throttle<br><b>Space</b> boost · <b>P</b> pause · <b>R</b> restart</div>
+</div>
+
+<div class="screen" id="title">
+  <div class="kicker">GOLDEN HOUR AIR MAIL</div>
+  <h1>Sky Ring <em>Courier</em></h1>
+  <p class="sub">Thread twelve glowing rings around the island before the light goes,
+     mind your fuel, then grease the landing on the south runway.</p>
+  <div class="card glass">
+    <div class="controls">
+      <span><b>Arrow keys / mouse</b> steer</span><span><b>W · S</b> throttle</span>
+      <span><b>Space</b> boost</span><span><b>P</b> pause</span>
+    </div>
+    <button id="start">Take off</button>
+  </div>
+</div>
+
+<div class="screen off" id="end">
+  <div class="kicker" id="end-kicker">DELIVERY COMPLETE</div>
+  <h1 id="end-title">Touchdown</h1>
+  <p class="sub" id="end-sub"></p>
+  <div class="card glass">
+    <div id="end-stats">
+      <div><b id="end-score">0</b><span>SCORE</span></div>
+      <div><b id="end-rings">0/12</b><span>RINGS</span></div>
+      <div><b id="end-time">0:00</b><span>TIME</span></div>
+    </div>
+    <button id="again">Fly again</button>
+  </div>
+</div>
+<p id="status" role="status" aria-live="polite"></p>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
