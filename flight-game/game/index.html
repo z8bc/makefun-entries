@@ -42,7 +42,7 @@
   #tape-inner{position:absolute;top:0;height:100%;white-space:nowrap;will-change:transform}
   #tape-inner span{position:absolute;top:4px;transform:translateX(-50%);font-size:13px;font-weight:650;line-height:1.15;
     color:var(--dim);font-variant-numeric:tabular-nums}
-  #tape-inner span.card{color:#fff;font-size:15px}
+  #tape-inner span.card{color:#fff;font-size:15px;padding:0;display:block}
   #tape-inner i{position:absolute;bottom:5px;width:1px;height:9px;background:rgba(255,255,255,.5)}
   #tape::after{content:"";position:absolute;left:50%;top:0;transform:translateX(-50%);
     border:7px solid transparent;border-top:9px solid var(--accent)}
@@ -87,8 +87,14 @@
   #end-stats div b{display:block;font-size:38px;font-variant-numeric:tabular-nums}
   #end-stats div span{font-size:10.5px;letter-spacing:.24em;color:var(--dim);font-weight:600}
   #status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-  @media (max-width:760px){ .panel{min-width:150px;padding:10px 13px} .big{font-size:29px}
-    #tape{width:220px} #keys{display:none} #horizon{width:88px;height:88px} }
+  @media (max-width:760px){ .panel{min-width:0;width:calc(50vw - 18px);padding:10px 13px}
+    #panel-left{left:12px;top:12px} #panel-right{right:12px;top:12px}
+    .big{font-size:27px} .row{gap:10px} .row b{font-size:15px;white-space:nowrap}
+    .row span{letter-spacing:.08em}
+    #tape{width:min(240px,72vw);top:150px;height:42px}
+    #tape-inner span{top:9px}
+    #ring-guide{top:200px}
+    #keys{display:none} #horizon{width:88px;height:88px;left:12px;bottom:12px} }
 </style>
 </head>
 <body>
