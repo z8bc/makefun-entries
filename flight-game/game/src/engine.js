@@ -49,13 +49,36 @@ export const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 // ---- Mesh builder: positions, normals, rgb colour, emissive flag ----
 export class MeshBuilder {
-  constructor() { this.pos = []; this.nor = []; this.col = []; this.emi = []; }
+  constructor() { this.pos = []; this.nor = []; this.col = []; this.emi = []; this.uv = []; }
   tri(a, b, c, color, emissive = 0) {
     const n = norm(cross(sub(b, a), sub(c, a)));
     for (const p of [a, b, c]) {
       this.pos.push(p[0], p[1], p[2]); this.nor.push(n[0], n[1], n[2]);
       this.col.push(color[0], color[1], color[2]); this.emi.push(emissive);
+      this.uv.push(0, 0);
     }
+  }
+  triUV(a, b, c, uvs, color, emissive = 0) {
+    const n = norm(cross(sub(b, a), sub(c, a)));
+    [a, b, c].forEach((pt, i) => {
+      this.pos.push(pt[0], pt[1], pt[2]); this.nor.push(n[0], n[1], n[2]);
+      this.col.push(color[0], color[1], color[2]); this.emi.push(emissive);
+      this.uv.push(uvs[i][0], uvs[i][1]);
+    });
+  }
+  quadUVN(a, b, c, d, uvs, color, emissive, normals) {
+    const tri = (pts, us, ns) => pts.forEach((pt, i) => {
+      this.pos.push(pt[0], pt[1], pt[2]);
+      this.nor.push(ns[i][0], ns[i][1], ns[i][2]);
+      this.col.push(color[0], color[1], color[2]); this.emi.push(emissive);
+      this.uv.push(us[i][0], us[i][1]);
+    });
+    tri([a, b, c], [uvs[0], uvs[1], uvs[2]], [normals[0], normals[1], normals[2]]);
+    tri([a, c, d], [uvs[0], uvs[2], uvs[3]], [normals[0], normals[2], normals[3]]);
+  }
+  quadUV(a, b, c, d, uvs, color, emissive = 0) {
+    this.triUV(a, b, c, [uvs[0], uvs[1], uvs[2]], color, emissive);
+    this.triUV(a, c, d, [uvs[0], uvs[2], uvs[3]], color, emissive);
   }
   quad(a, b, c, d, color, emissive = 0) { this.tri(a, b, c, color, emissive); this.tri(a, c, d, color, emissive); }
   // Axis-aligned box centred at c with half-extents h, optionally yaw-rotated.
@@ -108,14 +131,27 @@ export class MeshBuilder {
     for (let i = 0; i < segA; i++) for (let j = 0; j < segB; j++)
       this.quad(P(i, j), P(i + 1, j), P(i + 1, j + 1), P(i, j + 1), color, emissive);
   }
+  // UV sphere centred at c; optional vertical stripes (balloon envelopes).
+  sphere(c, r, color, segA = 18, segB = 12, squashY = 1, stripe = null, emissive = 0) {
+    const P = (i, j) => {
+      const a = i / segA * Math.PI * 2, b = j / segB * Math.PI;
+      return [c[0] + Math.cos(a) * Math.sin(b) * r,
+              c[1] + Math.cos(b) * r * squashY,
+              c[2] + Math.sin(a) * Math.sin(b) * r];
+    };
+    for (let i = 0; i < segA; i++) for (let j = 0; j < segB; j++) {
+      const col = stripe && i % 2 === 0 ? stripe : color;
+      this.quad(P(i, j), P(i + 1, j), P(i + 1, j + 1), P(i, j + 1), col, emissive);
+    }
+  }
   get count() { return this.pos.length / 3; }
 }
 
 const VERT = `
-attribute vec3 aPos; attribute vec3 aNor; attribute vec3 aCol; attribute float aEmi;
+attribute vec3 aPos; attribute vec3 aNor; attribute vec3 aCol; attribute float aEmi; attribute vec2 aUv;
 uniform mat4 uModel, uView, uProj;
-varying vec3 vCol; varying vec3 vNor; varying vec3 vWorld; varying float vEmi;
-void main(){
+varying vec3 vCol; varying vec3 vNor; varying vec3 vWorld; varying float vEmi; varying vec2 vUv;
+void main(){ vUv = aUv;
   vec4 w = uModel * vec4(aPos, 1.0);
   vWorld = w.xyz; vCol = aCol; vEmi = aEmi;
   vNor = normalize(mat3(uModel[0].xyz, uModel[1].xyz, uModel[2].xyz) * aNor);
@@ -123,22 +159,44 @@ void main(){
 }`;
 const FRAG = `
 precision mediump float;
-varying vec3 vCol; varying vec3 vNor; varying vec3 vWorld; varying float vEmi;
+varying vec3 vCol; varying vec3 vNor; varying vec3 vWorld; varying float vEmi; varying vec2 vUv;
 uniform vec3 uSun, uCam, uFog; uniform float uTime, uAlpha, uWater, uFogDensity;
+uniform sampler2D uTex; uniform float uUseTex; uniform vec2 uUvScroll; uniform float uTexMode;
 void main(){
   vec3 N = normalize(vNor);
   vec3 V = normalize(uCam - vWorld);
   float diff = max(dot(N, uSun), 0.0);
-  vec3 col = vCol * (0.34 + 0.82 * diff);
-  col += vCol * vec3(0.55, 0.38, 0.30) * pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.35; // warm rim
+  vec3 hemi = mix(vec3(0.34, 0.30, 0.28), vec3(0.42, 0.50, 0.62), N.y * 0.5 + 0.5);
+  vec3 base = vCol;
+  if (uUseTex > 0.5 && uTexMode > 0.5) {
+    // Terrain photo mode: vEmi is the grass mask, vCol a gentle tint.
+    // Two scales of the same photo (7 m detail + ~120 m rotated macro)
+    // break up tiling; detail fades with distance to avoid shimmer.
+    float dist = length(uCam - vWorld);
+    vec3 detail = texture2D(uTex, vUv).rgb;
+    vec2 muv = mat2(0.83, -0.55, 0.55, 0.83) * vUv * 0.058;
+    vec3 macro = texture2D(uTex, muv).rgb;
+    float ml = dot(macro, vec3(0.299, 0.587, 0.114));
+    vec3 patch = texture2D(uTex, vUv * 0.011 + vec2(0.37, 0.71)).rgb;
+    float pl = dot(patch, vec3(0.299, 0.587, 0.114));
+    float dl = dot(detail, vec3(0.299, 0.587, 0.114));
+    detail = clamp(mix(vec3(dl), detail, 1.35), 0.0, 1.0);
+    vec3 photo = pow(detail, vec3(1.12)) * (0.42 + 1.25 * ml) * vCol * 1.18;
+    photo *= mix(vec3(0.78, 0.86, 0.62), vec3(1.12, 1.10, 0.92), smoothstep(0.25, 0.62, pl));
+    float fade = 1.0 - smoothstep(900.0, 2800.0, dist) * 0.45;
+    base = mix(vCol * vec3(0.42, 0.62, 0.34), photo, clamp(vEmi, 0.0, 1.0) * fade);
+  } else if (uUseTex > 0.5) base *= texture2D(uTex, vUv + uUvScroll).rgb;
+  vec3 col = base * (hemi + vec3(1.05, 0.82, 0.62) * diff * 0.92);
+  col += base * vec3(0.55, 0.38, 0.30) * pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.35; // warm rim
   vec3 H = normalize(uSun + V);
   col += vec3(1.0, 0.72, 0.45) * pow(max(dot(N, H), 0.0), uWater > 0.5 ? 140.0 : 42.0) * (uWater > 0.5 ? 1.5 : 0.28);
   if (uWater > 0.5) {
-    float sparkle = sin(vWorld.x * 0.16 + uTime * 1.7) * sin(vWorld.z * 0.13 - uTime * 1.3);
-    col += vec3(0.02, 0.03, 0.035) * smoothstep(0.85, 1.0, sparkle);
-    col = mix(col, vec3(0.98, 0.62, 0.38), pow(1.0 - max(V.y, 0.0), 3.0) * 0.34); // sunset reflection
+    float sparkle = sin(vWorld.x * 0.16 + uTime * 1.7) * sin(vWorld.z * 0.13 - uTime * 1.3)
+                  + 0.6 * sin(vWorld.x * 0.045 - uTime * 0.9) * sin(vWorld.z * 0.052 + uTime * 0.7);
+    col += vec3(0.03, 0.04, 0.045) * smoothstep(0.95, 1.45, sparkle);
+    col = mix(col, vec3(0.98, 0.62, 0.38), pow(1.0 - max(V.y, 0.0), 3.0) * 0.40); // sunset reflection
   }
-  col = mix(col, vCol * 1.45, vEmi);
+  col = mix(col, base * 1.45, uTexMode > 0.5 ? 0.0 : vEmi);
   float d = length(uCam - vWorld);
   float f = 1.0 - exp(-uFogDensity * d);
   col = mix(col, uFog, clamp(f, 0.0, 1.0));
@@ -148,17 +206,29 @@ const SKY_VERT = `attribute vec2 aP; varying vec2 vP; void main(){ vP = aP; gl_P
 const SKY_FRAG = `
 precision mediump float; varying vec2 vP;
 uniform vec3 uCamF, uCamR, uCamU, uSun; uniform float uTanFov, uAspect, uTime;
+uniform sampler2D uSkyTex; uniform float uUseSkyTex;
 void main(){
   vec3 dir = normalize(uCamF + uCamR * vP.x * uTanFov * uAspect + uCamU * vP.y * uTanFov);
   float h = clamp(dir.y, -0.12, 1.0);
   vec3 zen = vec3(0.20, 0.40, 0.68), mid = vec3(0.52, 0.68, 0.86), hor = vec3(0.96, 0.74, 0.54);
   vec3 col = mix(hor, mid, smoothstep(0.0, 0.22, h));
   col = mix(col, zen, smoothstep(0.18, 0.75, h));
+  if (uUseSkyTex > 0.5) {
+    // Real sunset equirect photo (Poly Haven, CC0), sun pre-rotated to uSun.
+    vec2 uv = vec2(0.5 + atan(dir.x, -dir.z) / 6.2831853,
+                   0.5 + asin(clamp(dir.y, -1.0, 1.0)) / 3.14159265);
+    vec3 photo = texture2D(uSkyTex, uv).rgb;
+    // Grade the pale photo toward the game's golden hour, keep its clouds.
+    photo = pow(photo, vec3(1.18)) * vec3(1.12, 0.99, 0.96);
+    float pl = dot(photo, vec3(0.299, 0.587, 0.114));
+    photo = clamp(mix(vec3(pl), photo, 1.45), 0.0, 1.2);
+    col = mix(col, photo, 0.88);
+  }
   float s = max(dot(dir, uSun), 0.0);
-  col += vec3(1.0, 0.62, 0.30) * pow(s, 90.0) * 0.38;          // warm halo
-  col += vec3(1.0, 0.80, 0.52) * pow(s, 900.0) * 1.2;          // inner glow
-  col += vec3(1.0, 0.92, 0.78) * smoothstep(0.99955, 0.9998, s) * 2.0; // sun disc
-  col = mix(col, vec3(0.80, 0.68, 0.60), smoothstep(0.02, -0.12, dir.y));
+  col += vec3(1.0, 0.62, 0.30) * pow(s, 90.0) * 0.30;          // warm halo
+  col += vec3(1.0, 0.80, 0.52) * pow(s, 900.0) * 0.8;          // inner glow
+  col += vec3(1.0, 0.92, 0.78) * smoothstep(0.99972, 0.99988, s) * 1.8; // sun disc
+  col = mix(col, vec3(0.80, 0.68, 0.60), smoothstep(0.02, -0.12, dir.y) * 0.55);
   gl_FragColor = vec4(col, 1.0);
 }`;
 const SPRITE_VERT = `
@@ -186,7 +256,7 @@ uniform mat4 uView, uProj; uniform float uScale;
 varying vec4 vCol;
 void main(){
   vec4 v = uView * vec4(aPos, 1.0);
-  gl_PointSize = clamp(aSize * uScale / max(-v.z, 1.0), 1.0, 64.0);
+  gl_PointSize = clamp(aSize * uScale / max(-v.z, 1.0), 1.0, 110.0);
   vCol = aCol; gl_Position = uProj * v;
 }`;
 const POINT_FRAG = `
@@ -225,16 +295,17 @@ export class Renderer {
     this.spriteProg = program(gl, SPRITE_VERT, SPRITE_FRAG);
     this.pointProg = program(gl, POINT_VERT, POINT_FRAG);
     this.sun = norm([-0.55, 0.34, -0.76]);
-    this.fog = [0.80, 0.68, 0.60]; this.fogDensity = 0.00015;
+    this.fog = [0.80, 0.68, 0.60]; this.fogDensity = 0.00011;
     this.time = 0;
     const quad = new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
     this.skyBuf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.skyBuf);
     gl.bufferData(gl.ARRAY_BUFFER, quad, gl.STATIC_DRAW);
+    this.dynBuf = gl.createBuffer();
     gl.enable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   }
   resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
     const w = Math.floor(innerWidth * dpr), h = Math.floor(innerHeight * dpr);
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w; this.canvas.height = h;
@@ -248,7 +319,7 @@ export class Renderer {
       const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.STATIC_DRAW); return b;
     };
-    return { pos: mk(builder.pos), nor: mk(builder.nor), col: mk(builder.col), emi: mk(builder.emi), count: builder.count };
+    return { pos: mk(builder.pos), nor: mk(builder.nor), col: mk(builder.col), emi: mk(builder.emi), uv: mk(builder.uv), count: builder.count };
   }
   begin(view, proj, camPos, camF, camR, camU, fov) {
     const gl = this.gl;
@@ -264,6 +335,11 @@ export class Renderer {
     gl.uniform3fv(sp.u.uSun, this.sun);
     gl.uniform1f(sp.u.uTanFov, Math.tan(fov / 2)); gl.uniform1f(sp.u.uAspect, this.aspect);
     gl.uniform1f(sp.u.uTime, this.time);
+    gl.uniform1f(sp.u.uUseSkyTex, this.skyTex ? 1 : 0);
+    if (this.skyTex) {
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.skyTex);
+      gl.uniform1i(sp.u.uSkyTex, 0);
+    }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.disableVertexAttribArray(sp.a.aP);
     gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
@@ -279,6 +355,7 @@ export class Renderer {
     };
     bind(mesh.pos, pr.a.aPos, 3); bind(mesh.nor, pr.a.aNor, 3);
     bind(mesh.col, pr.a.aCol, 3); bind(mesh.emi, pr.a.aEmi, 1);
+    bind(mesh.uv, pr.a.aUv, 2);
     gl.uniformMatrix4fv(pr.u.uModel, false, model);
     gl.uniformMatrix4fv(pr.u.uView, false, this.view);
     gl.uniformMatrix4fv(pr.u.uProj, false, this.proj);
@@ -288,9 +365,58 @@ export class Renderer {
     gl.uniform1f(pr.u.uAlpha, opts.alpha === undefined ? 1 : opts.alpha);
     gl.uniform1f(pr.u.uWater, opts.water ? 1 : 0);
     gl.uniform1f(pr.u.uFogDensity, this.fogDensity);
+    gl.uniform1f(pr.u.uUseTex, opts.texture ? 1 : 0);
+    gl.uniform1f(pr.u.uTexMode, opts.terrain ? 1 : 0);
+    const sc = opts.uvScroll || [0, 0];
+    gl.uniform2f(pr.u.uUvScroll, sc[0], sc[1]);
+    if (opts.texture) {
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, opts.texture);
+      gl.uniform1i(pr.u.uTex, 0);
+    }
     gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
-    for (const k of ['aPos', 'aNor', 'aCol', 'aEmi']) gl.disableVertexAttribArray(pr.a[k]);
+    for (const k of ['aPos', 'aNor', 'aCol', 'aEmi', 'aUv']) gl.disableVertexAttribArray(pr.a[k]);
     gl.depthMask(true); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  }
+  // Upload a canvas as a texture (procedural ground/water, instrument panel).
+  canvasTexture(canvas, repeat = true) {
+    const gl = this.gl, tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    const wrap = repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE;
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    return tex;
+  }
+  // Upload an image/canvas; POT images get mipmaps, NPOT clamp+linear.
+  imageTexture(img, repeat = true) {
+    const gl = this.gl, tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    const pot = (n) => (n & (n - 1)) === 0;
+    const canRepeat = repeat && pot(img.width) && pot(img.height);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER,
+      canRepeat ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+    const wrap = canRepeat ? gl.REPEAT : gl.CLAMP_TO_EDGE;
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+    if (canRepeat) gl.generateMipmap(gl.TEXTURE_2D);
+    const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
+    if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT,
+      Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+    return tex;
+  }
+  setSkyTexture(tex) { this.skyTex = tex; }
+  updateCanvasTexture(tex, canvas) {
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    gl.generateMipmap(gl.TEXTURE_2D);
   }
   // Soft radial sprite texture, painted procedurally (clouds / glow).
   makeSoftTexture(blobs = 26, seed = 7) {
@@ -314,9 +440,10 @@ export class Renderer {
     return tex;
   }
   // items: [{pos, size, alpha}] camera-facing quads.
-  drawSprites(tex, items, tint, camR, camU) {
+  drawSprites(tex, items, tint, camR, camU, additive = false) {
     if (!items.length) return;
     const gl = this.gl, pr = this.spriteProg;
+    if (additive) gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
     const data = new Float32Array(items.length * 6 * 7);
     let o = 0;
     const corners = [[-1, -1], [1, -1], [-1, 1], [-1, 1], [1, -1], [1, 1]];
@@ -325,7 +452,7 @@ export class Renderer {
       data[o++] = ux; data[o++] = uy; data[o++] = it.size; data[o++] = it.alpha;
     }
     gl.useProgram(pr.p); gl.depthMask(false);
-    const buf = gl.createBuffer();
+    const buf = this.dynBuf;
     gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
     const stride = 7 * 4;
     const bind = (loc, size, off) => { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, off); };
@@ -339,7 +466,8 @@ export class Renderer {
     gl.uniform1i(pr.u.uTex, 0);
     gl.drawArrays(gl.TRIANGLES, 0, items.length * 6);
     for (const k of ['aPos', 'aUv', 'aSize', 'aAlpha']) gl.disableVertexAttribArray(pr.a[k]);
-    gl.deleteBuffer(buf); gl.depthMask(true);
+    gl.depthMask(true);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   }
   // particles: flat Float32Array stride 8: x y z size r g b a
   drawPoints(data, count, additive = true) {
@@ -347,7 +475,7 @@ export class Renderer {
     const gl = this.gl, pr = this.pointProg;
     gl.useProgram(pr.p); gl.depthMask(false);
     if (additive) gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-    const buf = gl.createBuffer();
+    const buf = this.dynBuf;
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, data.subarray(0, count * 8), gl.DYNAMIC_DRAW);
     const stride = 8 * 4;
@@ -358,7 +486,7 @@ export class Renderer {
     gl.uniform1f(pr.u.uScale, this.heightPx * 0.9);
     gl.drawArrays(gl.POINTS, 0, count);
     for (const k of ['aPos', 'aSize', 'aCol']) gl.disableVertexAttribArray(pr.a[k]);
-    gl.deleteBuffer(buf); gl.depthMask(true);
+    gl.depthMask(true);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   }
 }

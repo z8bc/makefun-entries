@@ -49,6 +49,12 @@ export function buildAircraft() {
   }
   b.tube([0, -0.8, -3.1], 'y', 1.1, 0.11, 0.11, METAL, 6);
   b.tube([0, -1.5, -3.1], 'x', 0.34, 0.4, 0.4, DARK, 10);
+  // wing guns (twin barrels) + missile pylons under each wing
+  for (const s of [-1, 1]) {
+    b.tube([3.1 * s, 0.62, -1.55], 'z', 1.7, 0.11, 0.09, DARK, 6);
+    b.box([3.1 * s, 0.66, -0.55], [0.30, 0.22, 0.85], METAL);
+    b.box([4.9 * s, 0.28, -0.1], [0.16, 0.55, 1.5], METAL); // pylon fin
+  }
   // exhaust stubs + intake
   b.box([0.62, -0.55, -3.9], [0.16, 0.16, 0.7], METAL);
   b.box([-0.62, -0.55, -3.9], [0.16, 0.16, 0.7], METAL);
@@ -71,6 +77,47 @@ export function buildPropDisc() {
     const a0 = i / seg * Math.PI * 2, a1 = (i + 1) / seg * Math.PI * 2;
     b.tri([0, 0, 0], [Math.cos(a0) * 2.75, Math.sin(a0) * 2.75, 0],
       [Math.cos(a1) * 2.75, Math.sin(a1) * 2.75, 0], [0.75, 0.80, 0.85], 0.1);
+  }
+  return b;
+}
+
+/** A homing missile: white body, red nose + fins, glowing motor. Nose -Z. */
+export function buildMissile() {
+  const b = new MeshBuilder();
+  b.tube([0, 0, -0.4], 'z', 3.6, 0.34, 0.34, [0.93, 0.93, 0.95], 10);
+  b.tube([0, 0, -2.75], 'z', 1.1, 0.02, 0.34, [0.85, 0.22, 0.16], 10);
+  b.box([0, 0, -0.5], [0.36, 0.36, 0.5], [0.85, 0.22, 0.16]);
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    b.box([dx * 0.55, dy * 0.55, 1.15], [dx ? 0.55 : 0.07, dy ? 0.55 : 0.07, 0.85], RED);
+    b.box([dx * 0.42, dy * 0.42, -1.7], [dx ? 0.42 : 0.06, dy ? 0.42 : 0.06, 0.55], DARK);
+  }
+  b.tube([0, 0, 1.55], 'z', 0.35, 0.30, 0.20, [1.0, 0.72, 0.35], 8, 1); // motor glow
+  return b;
+}
+
+/** A glowing tracer round: bright core streak along -Z. */
+export function buildTracer() {
+  const b = new MeshBuilder();
+  b.box([0, 0, 0], [0.16, 0.16, 3.4], [1.0, 0.82, 0.42], 0, 1);
+  b.box([0, 0, -3.2], [0.30, 0.30, 0.5], [1.0, 0.95, 0.80], 0, 1);
+  return b;
+}
+
+/** What the pilot sees of their own plane: nose cowling + wings only
+ *  (the full fuselage would block the instrument panel in first person). */
+export function buildNoseAndWings() {
+  const b = new MeshBuilder();
+  b.tube([0, -0.58, -3.6], 'z', 3.6, 0.28, 0.98, RED, 12, 0, 0.92);
+  b.tube([0, -0.52, -1.55], 'z', 1.1, 0.98, 0.94, CREAM, 12, 0, 0.95);
+  b.box([0, -1.25, -4.6], [0.5, 0.3, 0.5], DARK);
+  for (const s of [-1, 1]) {
+    const y0 = 0.42, y1 = 1.05, x0 = 0.7 * s, x1 = 7.6 * s;
+    const P = (x, y, z) => [x, y, z];
+    b.quad(P(x0, y0 + 0.13, -1.15), P(x1, y1 + 0.13, -0.55), P(x1, y1 + 0.13, 0.55), P(x0, y0 + 0.13, 0.75), CREAM);
+    b.quad(P(x0, y0 - 0.13, 0.75), P(x1, y1 - 0.13, 0.55), P(x1, y1 - 0.13, -0.55), P(x0, y0 - 0.13, -1.15), [0.82, 0.78, 0.70]);
+    b.box([x1 - 0.35 * s, y1, 0], [0.4, 0.16, 0.62], RED);
+    b.tube([3.1 * s, 0.62, -1.55], 'z', 1.7, 0.11, 0.09, DARK, 6); // gun barrel
+    b.box([4.9 * s, 0.28, -0.1], [0.16, 0.55, 1.5], METAL);        // pylon
   }
   return b;
 }

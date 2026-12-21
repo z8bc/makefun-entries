@@ -7,7 +7,7 @@
 // north–south (heading 0) on the island's southern shore, so final approach
 // comes in over the sea from the south.
 
-import { MeshBuilder, clamp, lerp } from './engine.js';
+import { MeshBuilder, clamp, lerp, norm } from './engine.js';
 
 export const WORLD = 4200; // half-extent of the terrain square, in metres
 export const RUNWAY = { x: 120, z: 980, y: 26, length: 620, width: 46, heading: 0 };
@@ -31,7 +31,7 @@ const smoothstep = (a, b, v) => {
   return t * t * (3 - 2 * t);
 };
 
-const mixColor = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+const mixColor = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t), lerp(a[3] || 0, b[3] || 0, t)];
 const shade = (c, f) => [clamp(c[0] * f, 0, 1), clamp(c[1] * f, 0, 1), clamp(c[2] * f, 0, 1)];
 
 // Integer lattice hash -> [0, 1). Stable across runs and platforms.
@@ -99,14 +99,17 @@ function terrainSlope(x, z) {
 
 // ------------------------------------------------------------------- biomes
 
+// Tints multiply the real grass photo (terrain shader mode), so grass
+// entries stay near 1.0; the mask (4th value, via emissive channel) says
+// how much photo shows vs the flat biome colour (sand/rock/snow).
 const BIOME = {
-  seabed: [0.30, 0.42, 0.38],
-  sand: [0.87, 0.76, 0.55],
-  grass: [0.36, 0.58, 0.28],
-  meadow: [0.48, 0.66, 0.30],
-  forest: [0.16, 0.38, 0.20],
-  rock: [0.46, 0.42, 0.40],
-  snow: [0.94, 0.96, 0.99],
+  seabed: [0.30, 0.42, 0.38, 0],
+  sand: [0.87, 0.76, 0.55, 0.06],
+  grass: [0.98, 1.04, 0.92, 1],
+  meadow: [1.10, 1.06, 0.82, 1],
+  forest: [0.62, 0.78, 0.58, 0.92],
+  rock: [0.46, 0.42, 0.40, 0.10],
+  snow: [0.94, 0.96, 0.99, 0],
 };
 
 // Colour by height band and slope, blended at the boundaries so the island
@@ -126,14 +129,15 @@ function biomeColor(h, slope, jitter) {
   c = mixColor(c, BIOME.rock, h > 2 ? rocky * 0.85 : rocky * 0.3);
   if (h > 210) c = mixColor(c, BIOME.snow, (1 - rocky) * smoothstep(210, 268, h) * 0.9);
 
-  return shade(c, 0.94 + jitter * 0.12);
+  const m = c[3] * (1 - rocky * 0.9);
+  return [shade(c, 0.94 + jitter * 0.12), m];
 }
 
 // -------------------------------------------------------------- terrain mesh
 
-/** 150x150-cell heightfield spanning [-WORLD, WORLD] on both axes. */
+/** 144x144-cell heightfield spanning [-WORLD, WORLD] on both axes. */
 export function buildTerrain() {
-  const N = 150;
+  const N = 200;
   const step = (WORLD * 2) / N;
   const heights = new Float32Array((N + 1) * (N + 1));
   for (let j = 0; j <= N; j++) {
@@ -157,11 +161,22 @@ export function buildTerrain() {
         Math.abs(h10 - h00), Math.abs(h01 - h00),
         Math.abs(h11 - h10), Math.abs(h11 - h01),
       ) / step;
-      const color = biomeColor(hAvg, slope, hash2(i * 3 + 11, j * 5 + 7));
-      // Winding chosen so face normals point up (+Y).
-      mb.quad(
+      const [color, grassMask] = biomeColor(hAvg, slope, hash2(i * 3 + 11, j * 5 + 7) * 0.7 + valueNoise(x0, z0, 1 / 130) * 0.3);
+      // Winding chosen so face normals point up (+Y). UVs are world-planar
+      // so the procedural ground-detail texture tiles seamlessly.
+      const u = (x, z) => [x / 7, z / 7];
+      const nrm = (ii, jj) => {
+        const hl = heights[jj * (N + 1) + Math.max(ii - 1, 0)];
+        const hr = heights[jj * (N + 1) + Math.min(ii + 1, N)];
+        const hd = heights[Math.max(jj - 1, 0) * (N + 1) + ii];
+        const hu = heights[Math.min(jj + 1, N) * (N + 1) + ii];
+        return norm([-(hr - hl) / (2 * step), 1, -(hu - hd) / (2 * step)]);
+      };
+      mb.quadUVN(
         [x0, h00, z0], [x0, h01, z1], [x1, h11, z1], [x1, h10, z0],
-        color,
+        [u(x0, z0), u(x0, z1), u(x1, z1), u(x1, z0)],
+        color, grassMask,
+        [nrm(i, j), nrm(i, j + 1), nrm(i + 1, j + 1), nrm(i + 1, j)],
       );
     }
   }
@@ -171,8 +186,9 @@ export function buildTerrain() {
 /** One large deep-teal plane at y = 0, well past the terrain edge. */
 export function buildWater() {
   const mb = new MeshBuilder();
-  const R = WORLD * 2.6;
-  mb.quad([-R, 0, -R], [-R, 0, R], [R, 0, R], [R, 0, -R], [0.035, 0.30, 0.36]);
+  const R = WORLD * 2.6, U = R / 34;
+  mb.quadUV([-R, 0, -R], [-R, 0, R], [R, 0, R], [R, 0, -R],
+    [[-U, -U], [-U, U], [U, U], [U, -U]], [0.05, 0.34, 0.40]);
   return mb;
 }
 
@@ -188,7 +204,7 @@ const PINE = [
 // One three-tier pine: short trunk plus three stacked cones, widest lowest.
 function addPine(mb, x, groundY, z, scale, tint) {
   const trunkH = 5.5 * scale;
-  mb.tube([x, groundY + trunkH / 2 - 0.6, z], 'y', trunkH, 0.55 * scale, 0.38 * scale, shade(TRUNK, tint), 6);
+  mb.tube([x, groundY + trunkH / 2 - 0.6, z], 'y', trunkH, 0.55 * scale, 0.38 * scale, shade(TRUNK, tint), 5);
   const tiers = [
     { r: 5.6, h: 10.5, y: 3.4 },
     { r: 4.2, h: 9.0, y: 8.6 },
@@ -199,7 +215,7 @@ function addPine(mb, x, groundY, z, scale, tint) {
     mb.cone(
       [x, groundY + tier.y * scale, z],
       tier.r * scale, tier.h * scale,
-      shade(PINE[t], tint), 7,
+      shade(PINE[t], tint), 6,
     );
   }
 }
@@ -274,7 +290,7 @@ export function buildForest() {
 
   let planted = 0;
   let attempts = 0;
-  while (planted < 900 && attempts < 30000) {
+  while (planted < 700 && attempts < 30000) {
     attempts++;
     // Rejection-sample inside the island ellipse, denser toward the middle.
     const ang = rng() * Math.PI * 2;
@@ -483,13 +499,13 @@ export function buildPillar(height, color) {
 // -------------------------------------------------------------------- clouds
 
 /**
- * 46 soft cloud billboards scattered over the island and surrounding sea.
+ * 44 soft cloud billboards scattered over the island and surrounding sea.
  * `drift` is a slow eastward speed in m/s for the caller to integrate.
  */
 export function makeClouds() {
   const rng = mulberry32(0xc10d5eed);
   const clouds = [];
-  for (let i = 0; i < 46; i++) {
+  for (let i = 0; i < 44; i++) {
     const ang = rng() * Math.PI * 2;
     const rad = Math.sqrt(rng()) * WORLD * 0.92;
     clouds.push({
@@ -504,4 +520,116 @@ export function makeClouds() {
     });
   }
   return clouds;
+}
+
+// ------------------------------------------------------- scenery dressing
+// Animated set pieces: a lighthouse with a rotating beam, sailboats,
+// ridge wind turbines and bird flocks. Static parts merge into one mesh;
+// moving parts are small meshes the caller transforms each frame.
+
+export const LIGHTHOUSE = { x: -900, z: 1350 };
+export const TURBINES = [[-500, -1200], [700, -700], [-800, -400], [120, -1350]];
+export const BOATS = [
+  { x: 650, z: 1750, r: 260, speed: 0.020, phase: 0.4 },
+  { x: -450, z: 1900, r: 320, speed: -0.016, phase: 2.1 },
+  { x: 1450, z: 650, r: 300, speed: 0.018, phase: 4.0 },
+  { x: -1600, z: 450, r: 280, speed: -0.021, phase: 1.2 },
+  { x: 250, z: 2200, r: 380, speed: 0.014, phase: 5.3 },
+];
+export const FLOCKS = [
+  { x: -600, y: 540, z: 900, r: 400, speed: 0.055, phase: 0 },
+  { x: 820, y: 650, z: -520, r: 470, speed: -0.045, phase: 2.4 },
+];
+
+/** Static scenery: lighthouse tower, turbine towers, hangar, pier, props. */
+export function buildScenery() {
+  const mb = new MeshBuilder();
+  // lighthouse: red/white bands, gallery, lamp room, cap
+  const lx = LIGHTHOUSE.x, lz = LIGHTHOUSE.z, lg = Math.max(terrainHeight(lx, lz), 0);
+  mb.tube([lx, lg + 3, lz], 'y', 7, 11, 9.5, [0.45, 0.43, 0.42], 12); // rock plinth
+  const bands = [[0.94, 0.92, 0.88], [0.78, 0.18, 0.14], [0.94, 0.92, 0.88], [0.78, 0.18, 0.14], [0.94, 0.92, 0.88]];
+  bands.forEach((c, i) => {
+    const r0 = 7.6 - i * 0.62, r1 = 7.6 - (i + 1) * 0.62;
+    mb.tube([lx, lg + 6 + i * 11 + 5.5, lz], 'y', 11, r0, r1, c, 14);
+  });
+  const topY = lg + 6 + 55;
+  mb.tube([lx, topY + 1, lz], 'y', 2, 6.4, 6.4, [0.22, 0.23, 0.26], 14); // gallery
+  mb.tube([lx, topY + 5.4, lz], 'y', 6.8, 4.3, 4.3, [1.0, 0.86, 0.55], 12, 1); // lamp
+  mb.cone([lx, topY + 8.8, lz], 5.6, 5.5, [0.16, 0.17, 0.20], 12);
+  mb.box([lx + 13, lg + 5, lz + 4], [7, 5, 6], [0.93, 0.90, 0.84]); // keeper cottage
+  addRoof(mb, lx + 13, lg + 10, lz + 4, 8, 7, 4, [0.62, 0.20, 0.15], 0.4);
+  LIGHTHOUSE.lampY = topY + 5.4;
+
+  // wind turbine towers on the ridges
+  for (const [tx, tz] of TURBINES) {
+    const g = terrainHeight(tx, tz);
+    mb.tube([tx, g + 34, tz], 'y', 68, 3.4, 2.0, [0.90, 0.91, 0.93], 10);
+    mb.box([tx, g + 68.5, tz - 2], [3.2, 3.2, 9], [0.86, 0.87, 0.90]); // nacelle
+  }
+
+  // hangar + apron props east of the runway
+  const hx = RUNWAY.x + 150, hz = RUNWAY.z - 150, hg = terrainHeight(hx, hz);
+  mb.box([hx, hg + 13, hz], [34, 13, 46], [0.42, 0.50, 0.56]);
+  mb.tube([hx, hg + 26, hz], 'z', 92, 34, 34, [0.50, 0.58, 0.64], 14, 0, 0.42); // arched roof
+  mb.box([hx - 34.4, hg + 12, hz], [0.6, 12, 30], [0.16, 0.20, 0.24]); // door shadow
+  for (let i = 0; i < 5; i++) mb.box([hx - 35, hg + 12, hz - 24 + i * 12], [0.4, 12, 0.8], [0.62, 0.68, 0.72]);
+  const rng = mulberry32(0xbeef01);
+  for (let i = 0; i < 14; i++) { // crates + fuel drums around the apron
+    const cx = RUNWAY.x + 62 + rng() * 60, cz = RUNWAY.z - 260 + rng() * 520;
+    if (rng() < 0.5) mb.box([cx, RUNWAY.y + 2.2, cz], [2.4, 2.2, 2.4], shade([0.55, 0.42, 0.26], 0.85 + rng() * 0.3), rng() * 3);
+    else mb.tube([cx, RUNWAY.y + 2.4, cz], 'y', 4.8, 1.7, 1.7, rng() < 0.5 ? [0.72, 0.30, 0.16] : [0.25, 0.42, 0.55], 10);
+  }
+  // pier reaching into the sea south of the village, with lamp posts
+  const px = RUNWAY.x - 260, pz = 1560;
+  mb.box([px, 3.2, pz + 90], [7, 1.1, 95], [0.45, 0.34, 0.22]);
+  for (let i = 0; i < 6; i++) {
+    const lz2 = pz + 10 + i * 34;
+    mb.tube([px + 6, 8, lz2], 'y', 9, 0.32, 0.26, [0.25, 0.25, 0.27], 6);
+    mb.box([px + 6, 13, lz2], [0.9, 0.9, 0.9], [1.0, 0.82, 0.45], 0, 1);
+    for (const side of [-1, 1]) mb.tube([px + side * 6.4, 0, lz2], 'y', 7, 0.8, 0.8, [0.36, 0.27, 0.18], 6);
+  }
+  return mb;
+}
+
+/** Lighthouse beam: a long soft cone along -Z from the lamp (draw additive). */
+export function buildBeam() {
+  const mb = new MeshBuilder();
+  mb.tube([0, 0, -380], 'z', 760, 46, 3.2, [1.0, 0.88, 0.62], 14, 1);
+  return mb;
+}
+
+/** One sailboat: hull, mast, two sails. Bow faces -Z. */
+export function buildBoat() {
+  const mb = new MeshBuilder();
+  mb.tube([0, 1.6, 0], 'z', 26, 0.4, 3.4, [0.92, 0.90, 0.86], 10, 0, 0.55);
+  mb.tube([0, 2.6, 1], 'z', 22, 0.3, 2.9, [0.72, 0.22, 0.16], 10, 0, 0.4);
+  mb.tube([0, 15, -1], 'y', 27, 0.32, 0.2, [0.40, 0.30, 0.20], 6);
+  const sail = [0.97, 0.95, 0.90];
+  mb.tri([0, 27, -0.6], [0, 4.5, -0.6], [0, 4.5, 11.5], sail);       // mainsail
+  mb.tri([0, 26, -1.4], [0, 4.5, -1.4], [0, 4.5, -12], shade(sail, 0.92)); // jib
+  mb.box([0, 28.6, -1], [0.16, 0.8, 2.6], [0.85, 0.25, 0.18], 0, 0.4); // pennant
+  return mb;
+}
+
+/** Turbine rotor in the XY plane (hub at origin, faces +Z). */
+export function buildRotor() {
+  const mb = new MeshBuilder();
+  mb.tube([0, 0, 0], 'z', 4.5, 1.9, 0.7, [0.90, 0.91, 0.93], 10);
+  for (let i = 0; i < 3; i++) {
+    const a = i / 3 * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+    const P = (r, w) => [ca * r - sa * w, sa * r + ca * w, 0];
+    mb.quad(P(2, -1.5), P(2, 1.5), P(30, 0.55), P(30, -0.55), [0.93, 0.94, 0.96]);
+    mb.quad(P(24, -0.8), P(24, 0.8), P(30, 0.55), P(30, -0.55), [0.85, 0.30, 0.20]);
+  }
+  return mb;
+}
+
+/** A gliding bird: two swept wing triangles + body, faces -Z. */
+export function buildBird() {
+  const mb = new MeshBuilder();
+  const c = [0.16, 0.17, 0.22];
+  mb.tri([0, 0, -2.2], [0, 0.5, 1.6], [-7.5, 1.8, 2.6], c);
+  mb.tri([0, 0, -2.2], [7.5, 1.8, 2.6], [0, 0.5, 1.6], c);
+  mb.tube([0, 0, 0], 'z', 4.6, 0.55, 0.25, c, 6);
+  return mb;
 }
