@@ -67,7 +67,8 @@
   /* ---------- Title / end ---------- */
   .screen{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
     text-align:center;pointer-events:none;transition:opacity .7s;padding:24px}
-  .screen.off{opacity:0}
+  .screen.off{opacity:0;pointer-events:none}
+  .screen.off button,.screen.off .card{pointer-events:none}
   .kicker{font-size:12px;letter-spacing:.42em;font-weight:650;color:#ffe2bd;text-shadow:0 1px 10px rgba(0,0,0,.45)}
   h1{font-family:Georgia,"Times New Roman",serif;font-weight:500;font-size:min(92px,11vw);line-height:1.02;
     margin:14px 0 6px;color:#fff;text-shadow:0 4px 34px rgba(10,20,40,.55);letter-spacing:.01em}
